@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.venv/
+# Family trees and research never belong in the repository
+*.ged
+*.ged.bak
+*.ged.tmp
+research/
+
+# Kept out of releases by Classifier (provenance)
+.classifier-review/

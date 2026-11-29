@@ -1,0 +1,77 @@
+# Install FamilyShrub on Windows (current user, no admin needed).
+#
+#   powershell -ExecutionPolicy Bypass -File install.ps1
+#
+# Creates .venv in this folder with PyQt6, writes a `familyshrub` command into a
+# per-user bin folder on PATH, and adds a Start-menu shortcut with the FamilyShrub icon.
+# Settings go to %APPDATA%\FamilyShrub; your family file defaults to
+# Documents\FamilyShrub\family.ged.
+param([string]$BinDir = "")
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+if (-not $BinDir) { $BinDir = Join-Path $env:LOCALAPPDATA 'Programs\FamilyShrub\bin' }
+
+function Test-RealPython([string]$Exe) {
+    if (-not $Exe -or -not (Test-Path -LiteralPath $Exe)) { return $false }
+    if ($Exe -match '\\WindowsApps\\') { return $false }      # Microsoft Store stub
+    try {
+        $out = & $Exe -c 'import sys; print(sys.version_info >= (3, 10))' 2>$null
+        return ($LASTEXITCODE -eq 0 -and "$out".Trim() -eq 'True')
+    } catch { return $false }
+}
+
+function Find-Python {
+    $py = Get-Command py -ErrorAction SilentlyContinue
+    if ($py) {
+        foreach ($v in @('-3.13', '-3.12', '-3')) {
+            try {
+                $exe = (& $py.Source $v -c 'import sys; print(sys.executable)' 2>$null)
+                if ($exe -and (Test-RealPython $exe.Trim())) { return $exe.Trim() }
+            } catch { }
+        }
+    }
+    $onPath = Get-Command python -ErrorAction SilentlyContinue
+    if ($onPath -and (Test-RealPython $onPath.Source)) { return $onPath.Source }
+    throw "No Python 3.10+ found. Install one, then run this again:`n    winget install --id Python.Python.3.13 -e --scope user"
+}
+
+$python = Find-Python
+Write-Host "Python: $python"
+$venv = Join-Path $AppDir '.venv'
+$vpy = Join-Path $venv 'Scripts\python.exe'
+$vpyw = Join-Path $venv 'Scripts\pythonw.exe'
+if (-not (Test-Path -LiteralPath $vpy)) {
+    & $python -m venv $venv
+    if ($LASTEXITCODE -ne 0) { throw "Could not create $venv" }
+}
+& $vpy -m pip install --quiet --upgrade pip
+& $vpy -m pip install --quiet PyQt6
+if ($LASTEXITCODE -ne 0) { throw "pip install PyQt6 failed" }
+
+# `familyshrub` command
+New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
+$shim = Join-Path $BinDir 'familyshrub.cmd'
+Set-Content -LiteralPath $shim -Encoding ASCII -Value "@`"$vpy`" `"$AppDir\familyshrub.py`" %*"
+Write-Host "Installed: $shim"
+$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+if (-not $userPath) { $userPath = '' }
+if (($userPath -split ';') -notcontains $BinDir) {
+    [Environment]::SetEnvironmentVariable('Path', ($userPath.TrimEnd(';') + ';' + $BinDir).TrimStart(';'), 'User')
+    Write-Host "Added $BinDir to your PATH (open a new terminal to use it)."
+}
+
+# Start-menu shortcut (pythonw: no console window)
+$startMenu = Join-Path ([Environment]::GetFolderPath('Programs')) 'FamilyShrub.lnk'
+$ws = New-Object -ComObject WScript.Shell
+$lnk = $ws.CreateShortcut($startMenu)
+$lnk.TargetPath = $vpyw
+$lnk.Arguments = "`"$AppDir\familyshrub.py`""
+$lnk.WorkingDirectory = $AppDir
+$lnk.IconLocation = (Join-Path $AppDir 'icons\familyshrub.ico')
+$lnk.Description = 'A family tree that keeps birth, adoptive, step and foster families apart'
+$lnk.Save()
+Write-Host "Start menu: $startMenu"
+Write-Host "Done. Run it with:  familyshrub      (or from the Start menu)"
+Write-Host "Your tree is kept in Documents\FamilyShrub\family.ged (File > Open for another GEDCOM file)."
