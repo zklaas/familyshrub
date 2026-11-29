@@ -1,5 +1,8 @@
 # FamilyShrub
 
+<!-- classifier:ai-notice -->
+> **Vibe-coded:** made by Zachary Klaas with Claude (an artificial intelligence system made by Anthropic) writing the code. See the AI disclosure in [LICENSE](LICENSE).
+
 A family tree that keeps **birth, adoptive, step and foster families separately tracked**. Each child has its own
 relation to *each* parent, so someone with a birth father and an adoptive father has both fathers'
 sides in full. Each relative is labelled with the side they come through ("adoptive grandfather",
