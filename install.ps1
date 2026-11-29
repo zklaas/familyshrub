@@ -70,7 +70,7 @@ $lnk.TargetPath = $vpyw
 $lnk.Arguments = "`"$AppDir\familyshrub.py`""
 $lnk.WorkingDirectory = $AppDir
 $lnk.IconLocation = (Join-Path $AppDir 'icons\familyshrub.ico')
-$lnk.Description = 'A family tree that keeps birth, adoptive, step and foster families apart'
+$lnk.Description = 'A family tree that keeps birth, adoptive, step and foster families separately tracked'
 $lnk.Save()
 Write-Host "Start menu: $startMenu"
 Write-Host "Done. Run it with:  familyshrub      (or from the Start menu)"

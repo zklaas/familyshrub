@@ -1,5 +1,18 @@
 # Installing FamilyShrub
 
+## Linux
+
+Type these into a **terminal** (in most file managers: right-click inside a folder > *Open in Terminal*).
+
+```
+git clone https://github.com/zklaas/familyshrub.git
+cd familyshrub
+python3 -m pip install --user PyQt6   # or your distribution's packages
+python3 familyshrub.py
+```
+
+No git? On the GitHub page click **Code > Download ZIP** and unpack it (the folder is called `familyshrub-main`); open a terminal there, and skip the first two lines above.
+
 ## Windows
 
 Type these into **PowerShell**: open the Start menu, type *PowerShell* and press Enter (Windows 11's *Terminal* opens PowerShell too; the Command Prompt also works). The installer needs Python first: `winget install --id Python.Python.3.13 -e --scope user`.

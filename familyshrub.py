@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""FamilyShrub — a family tree that keeps birth, adoptive, step and foster families apart.
+"""FamilyShrub — a family tree that keeps birth, adoptive, step and foster families separately tracked.
 
 Your tree is a GEDCOM 5.5.1 file (saved after every change), filled in by hand
 and/or from WikiTree.  Every child has its own relation to each parent, so a
@@ -2530,7 +2530,7 @@ class Main(QMainWindow):
     def about(self):
         QMessageBox.about(self, "About FamilyShrub",
                           f"FamilyShrub {VERSION}\n\nA family tree that keeps birth, adoptive, step and foster "
-                          "families apart, saved as GEDCOM 5.5.1, with WikiTree look-up and import.\n\n"
+                          "families separately tracked, saved as GEDCOM 5.5.1, with WikiTree look-up and import.\n\n"
                           f"File: {self.path}")
 
     def showEvent(self, e):
