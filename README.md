@@ -41,7 +41,8 @@ tab, and writes two files into a research folder beside your family file
 (`research/<id>-<name>/out/person.ged` and `report.md`). It cannot change anything else.
 
 What Claude is told: the person's names, dates, places and note, and the close family's names and dates
-(the brief can be read first with *Show what Claude will be told…*). Relatives who may be living are sent
+(the brief can be read first with *Show what Claude will be told…*, and afterwards with *Show the brief…*
+in the findings window). Relatives who may be living are sent
 only as "a living person"; private names are never sent. Researching someone who may be living needs a tick.
 
 When findings are ready, a **Review Claude's findings** button appears in the status bar (also
@@ -50,6 +51,9 @@ what Claude found, and its sources (double-click to open one). FamilyShrub ticks
 other than someone else's family tree; it never ticks a fact that *differs* from your tree (ticking one
 replaces your value and keeps the old one in a note). **Bring in ticked** adds them, each citing the
 sources Claude gave plus a source "Claude research for <name>, <date>". Edit ▸ Undo takes it back.
+FamilyShrub remembers what it brought in: opened again, the findings show those rows greyed out as
+*already brought in* (they cannot be brought in twice, and people Claude found are not added again), and
+nothing else is ticked, so a row left out the first time can still be ticked and brought in later.
 
 When Claude wanted pages on sites that are not on your list, it names them (with why) in
 `out/sites.json`, and the findings window shows **Allow sites and research again…**: tick the sites,

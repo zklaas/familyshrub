@@ -31,7 +31,7 @@ from pathlib import Path
 import shrub_gedcom as gedcom
 from shrub_gedcom import Node
 from shrub_model import (Tree, Person, Name, Event, same_place, more_specific_place, _more_exact,
-                         dates_conflict, _same_fact, REL_TYPES)
+                         dates_conflict, _same_fact, REL_TYPES, year_of)
 
 LAUNCHER = "claude-familyshrub-docker"
 HERE = Path(__file__).resolve().parent
@@ -636,6 +636,12 @@ class Row:
         self.sources = []               # [dict] filled by build_review
         self.checked = False
         self.depends = ""               # fragment id of a new person this row needs
+        self.brought = False            # already brought in from this research round
+
+    def key(self):
+        """the same finding gets the same key every time the findings are opened"""
+        return "|".join(str(x) for x in (self.kind, self.sid, self.data.get("idx", ""),
+                                         self.data.get("child", ""), self.theirs))
 
     def strong(self):
         return any(s["kind"] not in WEAK_KINDS for s in self.sources)
@@ -724,13 +730,104 @@ def _node_text(n):
     return ", ".join(b for b in bits if b)
 
 
-def build_review(tree, frag):
-    """(rows, matches) — matches = {fragment id: tree id} for people already in the tree"""
+RESEARCH_TITLE = "Claude research"      # sources Bring in cites: "Claude research for <name>, <date>"
+
+
+def applied_path(d):
+    return Path(d) / "out" / ".applied.json"
+
+
+def read_applied(d):
+    """{"rows": [row keys], "people": {fragment id: tree id}} brought in from this round, or None"""
+    try:
+        a = json.loads(applied_path(d).read_text(encoding="utf-8"))
+        return {"rows": list(a.get("rows", [])), "people": dict(a.get("people", {}))}
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def record_applied(d, keys, people):
+    a = read_applied(d) or {"rows": [], "people": {}}
+    a["rows"] = sorted(set(a["rows"]) | set(keys))
+    a["people"].update(people)
+    p = applied_path(d)
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(json.dumps(a, indent=1), encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def _research_cited(tree, p):
+    """does tree person p cite a 'Claude research for …' source anywhere?"""
+    srefs = {r.xref for r in tree.records_extra if r.tag == "SOUR" and r.val("TITL").startswith(RESEARCH_TITLE)}
+    stack = list(p.extra)
+    while stack:
+        n = stack.pop()
+        if n.tag == "SOUR" and n.value.strip().strip("@") in srefs:
+            return True
+        stack += n.children
+    return False
+
+
+def _same_person(sp, tp):
+    """could these be one person by name?  A surname and the first given name in common
+    ("Justus Franke" / "Justus Heinrich David Franke"), or nothing to compare."""
+    sn = {n.surname.lower() for n in sp.names if n.surname}
+    gn = {n.given.split()[0].lower() for n in sp.names if n.given.split()}
+    if not sn and not gn:
+        return True
+    tsn = {n.surname.lower() for n in tp.names if n.surname}
+    tgn = {n.given.split()[0].lower() for n in tp.names if n.given.split()}
+    return (not sn or bool(sn & tsn)) and (not gn or bool(gn & tgn))
+
+
+def _find_person(tree, sp, matches, also=lambda p: True):
+    """the one tree person (not yet matched) with a compatible name and birth year, else None"""
+    by = year_of(sp.birth.date)
+    taken = set(matches.values())
+    c = [p for p in tree.people.values() if p.id not in taken and _same_person(sp, p)
+         and (not by or not year_of(p.birth.date) or year_of(p.birth.date) == by) and also(p)]
+    if by:                                      # prefer an exact birth year when there is one
+        exact = [p for p in c if year_of(p.birth.date) == by]
+        c = exact or c
+    return c[0] if len(c) == 1 else None
+
+
+def build_review(tree, frag, applied=None, subject="", reviewed=False):
+    """(rows, matches) — matches = {fragment id: tree id} for people already in the tree.
+    applied: what read_applied() gives for this round; subject: the tree id the research folder is for;
+    reviewed: the round was reviewed before (rows it brought in are then marked, and nothing is pre-ticked)."""
     matches = {}
+    lost = []                                  # tied to a tree id that is gone or is now someone else
     for sid, sp in frag.people.items():
         ref = _subject_ref(sp)
-        if ref in tree.people and ref not in matches.values():
+        if not ref:
+            continue
+        if ref in tree.people and ref not in matches.values() and _same_person(sp, tree.people[ref]):
             matches[sid] = ref
+        else:
+            lost.append(sid)
+    if subject in tree.people and subject not in matches.values():
+        # the research folder's own person, merged into another since (new id)
+        fit = [sid for sid in lost if _same_person(frag.people[sid], tree.people[subject])]
+        if len(fit) == 1:
+            matches[fit[0]] = subject
+            lost.remove(fit[0])
+    for sid in lost:                           # e.g. merged into a duplicate: find them by name and year
+        c = _find_person(tree, frag.people[sid], matches)
+        if c is not None:
+            matches[sid] = c.id
+    made = {}                                  # people this round added to the tree
+    if applied:
+        for sid, pid in applied["people"].items():
+            if sid in frag.people and sid not in matches and pid in tree.people and pid not in matches.values() \
+                    and _same_person(frag.people[sid], tree.people[pid]):
+                matches[sid] = made[sid] = pid
+    elif reviewed:                              # reviewed before FamilyShrub kept a record: look for them
+        for sid, sp in frag.people.items():
+            if sid not in matches and not _subject_ref(sp):
+                c = _find_person(tree, sp, matches, lambda p: _research_cited(tree, p))
+                if c is not None:
+                    matches[sid] = made[sid] = c.id
     rows = []
     for sid, sp in frag.people.items():
         dp = tree.people.get(matches.get(sid, ""))
@@ -837,6 +934,11 @@ def build_review(tree, frag):
             r.checked = False
         else:
             r.checked = r.strong() or (r.kind == "sex" and r.status in ("adds", "new"))
+    if applied or reviewed:
+        done = set(applied["rows"]) if applied else set()
+        for r in rows:
+            r.brought = r.key() in done or (r.status == "agrees" and (r.sid in made or not applied))
+            r.checked = False                   # reviewed: the owner ticks anything more by hand
     return rows, matches
 
 
@@ -901,7 +1003,8 @@ def _note(obj, line):
 
 
 def apply(tree, frag, rows, matches, research_title=""):
-    """Bring the ticked rows into tree.  Returns {added, facts, links}."""
+    """Bring the ticked rows into tree (never ones already brought in).
+    Returns {added, facts, links, rows: keys brought in, people: {fragment id: new tree id}}."""
     from shrub_model import Family
     smap = {}
     rsref = ""
@@ -913,8 +1016,8 @@ def apply(tree, frag, rows, matches, research_title=""):
             Node("NOTE", "Found by Claude (web search, in FamilyShrub's Research with Claude) and accepted "
                          "by the tree's owner. Each fact also cites the page Claude found it on.")]))
     pmap = dict(matches)
-    stats = {"added": 0, "facts": 0, "links": 0}
-    on = [r for r in rows if r.checked]
+    stats = {"added": 0, "facts": 0, "links": 0, "rows": [], "people": {}}
+    on = [r for r in rows if r.checked and not r.brought]
     for r in on:                                           # new people first
         if r.kind != "person":
             continue
@@ -925,9 +1028,12 @@ def apply(tree, frag, rows, matches, research_title=""):
         np_.extra += _copy_cites(tree, frag, r.cites, smap, rsref)
         pmap[r.sid] = np_.id
         stats["added"] += 1
+        stats["rows"].append(r.key())
+        stats["people"][r.sid] = np_.id
     for r in on:
         if r.kind == "person" or any(x not in pmap for x in r.data.get("needs", ())):
             continue
+        stats["rows"].append(r.key())
         cites = _copy_cites(tree, frag, r.cites, smap, rsref)
         if r.kind in ("partner", "child", "marr-date", "marr-place", "marr-flag"):
             f = frag.families[r.sid]

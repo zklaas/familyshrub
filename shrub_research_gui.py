@@ -5,6 +5,8 @@ The work itself (brief, launch, reading and applying Claude's GEDCOM) is in shru
 import html
 import os
 import threading
+from datetime import datetime
+from pathlib import Path
 
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QUrl
 from PyQt6.QtGui import QDesktopServices, QColor, QBrush, QFont
@@ -16,14 +18,29 @@ from PyQt6.QtWidgets import (
 import shrub_research as research
 
 STATUS_TEXT = {"new": "new", "adds": "adds", "refines": "more exact", "agrees": "agrees (adds a source)",
-               "differs": "DIFFERS from your tree"}
+               "differs": "DIFFERS from your tree", "brought": "already brought in"}
 STATUS_COLOUR = {"new": "#1f5fa8", "adds": "#2e6b34", "refines": "#2e6b34", "agrees": "#6b6b6b",
-                 "differs": "#b3261e"}
+                 "differs": "#b3261e", "brought": "#9a9a9a"}
 
 
 def fit(d, w, h):
     scr = QApplication.primaryScreen().availableGeometry()
     d.resize(min(w, scr.width() - 40), min(h, scr.height() - 60))
+
+
+def markdown_popup(parent, title, text):
+    d = QDialog(parent)
+    d.setWindowTitle(title)
+    fit(d, 760, 600)
+    v = QVBoxLayout(d)
+    t = QTextBrowser()
+    t.setOpenExternalLinks(True)
+    t.setMarkdown(text)
+    v.addWidget(t)
+    bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+    bb.rejected.connect(d.reject)
+    v.addWidget(bb)
+    d.exec()
 
 
 class Worker(QThread):
@@ -456,17 +473,7 @@ class ResearchDialog(QDialog):
     def show_brief(self):
         txt = research.brief(self.win.tree, self.pid, self.chosen_hosts(), self.extra.toPlainText(),
                              self._living_ok())
-        d = QDialog(self)
-        d.setWindowTitle("What Claude will be told")
-        fit(d, 760, 600)
-        v = QVBoxLayout(d)
-        t = QTextBrowser()
-        t.setMarkdown(txt)
-        v.addWidget(t)
-        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        bb.rejected.connect(d.reject)
-        v.addWidget(bb)
-        d.exec()
+        markdown_popup(self, "What Claude will be told", txt)
 
     def start(self):
         if self.living is not None and not self.living.isChecked():
@@ -492,8 +499,10 @@ class FindingsDialog(QDialog):
         super().__init__(win)
         self.win, self.d = win, d
         self.frag, self.report = research.load(d)
-        self.rows, self.matches = research.build_review(win.tree, self.frag)
         pid = d.name.split("-", 1)[0]
+        self.reviewed = research.is_reviewed(d)
+        self.applied = research.read_applied(d)
+        self.rows, self.matches = research.build_review(win.tree, self.frag, self.applied, pid, self.reviewed)
         who = win.tree.people[pid].display() if pid in win.tree.people else d.name
         self.who = who
         self.setWindowTitle(f"Claude's findings — {who}")
@@ -503,6 +512,11 @@ class FindingsDialog(QDialog):
                        "else's family tree; it never ticks a fact that <b style='color:#b3261e'>differs</b> from "
                        "your tree (ticking one replaces your value and keeps the old one in a note). Double-click "
                        "a source to open it.")
+        if self.reviewed:
+            n_in = sum(1 for r in self.rows if r.brought)
+            intro.setText(f"<b>You have reviewed these findings.</b> {n_in} row{'s' if n_in != 1 else ''} "
+                          f"already in your tree from them {'are' if n_in != 1 else 'is'} greyed out and cannot "
+                          "be brought in twice. Nothing else is ticked: tick a row you left out to bring it in now.")
         intro.setWordWrap(True)
         lay.addWidget(intro)
         wanted = research.wanted_sites(d, saved_hosts(win))
@@ -550,6 +564,10 @@ class FindingsDialog(QDialog):
         b2.clicked.connect(lambda: self._tick_all(False))
         b3 = bb.addButton("Open the research folder", QDialogButtonBox.ButtonRole.ActionRole)
         b3.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(d))))
+        b4 = bb.addButton("Show the brief…", QDialogButtonBox.ButtonRole.ActionRole)
+        b4.setToolTip("What Claude was told for this research session (brief.md)")
+        b4.setEnabled((Path(d) / "brief.md").is_file())
+        b4.clicked.connect(self.show_brief)
         done = bb.addButton("Mark as reviewed", QDialogButtonBox.ButtonRole.ActionRole)
         done.setToolTip("Nothing (more) to bring in: clear \"findings ready\" without changing the tree")
         done.clicked.connect(self.mark_done)
@@ -559,6 +577,17 @@ class FindingsDialog(QDialog):
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
         self._fill()
+
+    def show_brief(self):
+        p = Path(self.d) / "brief.md"
+        try:
+            txt = p.read_text(encoding="utf-8")
+        except OSError as e:
+            QMessageBox.warning(self, "Claude's findings", f"Could not read the brief:\n{e}")
+            return
+        t = datetime.fromtimestamp(p.stat().st_mtime)
+        when = f"{t.day} {t:%b %Y, %H:%M}"
+        markdown_popup(self, f"What Claude was told — {self.who} ({when})", txt)
 
     def _person_label(self, sid):
         tid = self.matches.get(sid)
@@ -591,11 +620,13 @@ class FindingsDialog(QDialog):
             else:
                 g = group("P" + r.sid, self._person_label(r.sid))
             src = "; ".join(s["title"] or s["url"] or "?" for s in r.sources) or "— no source given —"
-            it = QTreeWidgetItem(["", r.label, r.mine, r.theirs, src, STATUS_TEXT.get(r.status, r.status)])
-            it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            it.setCheckState(0, Qt.CheckState.Checked if r.checked else Qt.CheckState.Unchecked)
+            status = "brought" if r.brought else r.status
+            it = QTreeWidgetItem(["", r.label, r.mine, r.theirs, src, STATUS_TEXT.get(status, status)])
+            if not r.brought:                   # brought in already: no tick box, so never twice
+                it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                it.setCheckState(0, Qt.CheckState.Checked if r.checked else Qt.CheckState.Unchecked)
             it.setData(0, Qt.ItemDataRole.UserRole, self.rows.index(r))
-            it.setForeground(5, QBrush(QColor(STATUS_COLOUR.get(r.status, "#000"))))
+            it.setForeground(5, QBrush(QColor(STATUS_COLOUR.get(status, "#000"))))
             if not r.sources:
                 it.setForeground(4, QBrush(QColor("#b3261e")))
             elif not r.strong():
@@ -631,8 +662,9 @@ class FindingsDialog(QDialog):
         for it in self._items():
             r = self._row(it)
             need = [x for x in r.data.get("needs", ()) if x not in on]
-            dis = bool(need)
-            it.setToolTip(0, "Tick the new person first" if dis else "")
+            dis = bool(need) or r.brought
+            it.setToolTip(0, "Already in your tree from this research" if r.brought
+                          else "Tick the new person first" if dis else "")
             it.setDisabled(dis)
         self.table.blockSignals(False)
         n = sum(1 for it in self._items() if not it.isDisabled() and self._row(it).checked)
@@ -641,7 +673,8 @@ class FindingsDialog(QDialog):
 
     def _tick_all(self, on):
         for r in self.rows:
-            r.checked = on and (r.strong() or r.kind == "person") and r.status != "differs" and r.kind != "note"
+            r.checked = on and not r.brought and (r.strong() or r.kind == "person") \
+                and r.status != "differs" and r.kind != "note"
         self._fill()
 
     def _show(self, it, _prev=None):
@@ -690,6 +723,11 @@ class FindingsDialog(QDialog):
         self.win.checkpoint()
         title = f"Claude research for {self.who}, {datetime.date.today().isoformat()}"
         st = research.apply(self.win.tree, self.frag, self.rows, self.matches, title)
+        # what is in the tree from this round: this time's rows, plus what was found there already
+        # (so an older round, reviewed before this record was kept, keeps its greyed rows)
+        research.record_applied(self.d, st["rows"] + [r.key() for r in self.rows if r.brought],
+                                {**{sid: pid for sid, pid in self.matches.items()    # found, not REFN-linked
+                                    if not research._subject_ref(self.frag.people[sid])}, **st["people"]})
         research.mark_reviewed(self.d)
         self.win.changed()
         self.win.research_poll()

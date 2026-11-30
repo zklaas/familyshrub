@@ -849,6 +849,42 @@ def main():
         check("research: no duplicate citation on a new person", len(sarah_src) == len(set(sarah_src)), sarah_src)
         rs.mark_reviewed(d)
         check("research: marked reviewed", rs.is_reviewed(d))
+        # opening the findings again (reviewed before records were kept): nothing twice
+        rows_l, m_l = rs.build_review(rt, frag, None, "I1", True)
+        check("research again (no record): new person found in the tree", m_l.get("N1") == sarah.id, m_l)
+        check("research again (no record): nothing ticked, no new-person row",
+              not any(r.checked for r in rows_l) and not any(r.kind == "person" for r in rows_l))
+        check("research again (no record): what is in the tree is greyed",
+              by[("A", "Death date")].key() in {r.key() for r in rows_l if r.brought})
+        # with the record Bring in keeps
+        rs.record_applied(d, st["rows"], st["people"])
+        ap = rs.read_applied(d)
+        check("research: record of what was brought in", ap["people"] == {"N1": sarah.id}
+              and by[("A", "Death date")].key() in ap["rows"], ap)
+        rows_a, m_a = rs.build_review(rt, frag, ap, "I1", True)
+        check("research again: brought-in rows greyed, differing ones still open",
+              next(r for r in rows_a if r.key() == by[("A", "Death date")].key()).brought
+              and not next(r for r in rows_a if r.label == "Birth place" and r.sid == "A").brought)
+        for r in rows_a:
+            r.checked = True                          # even if every row were ticked by hand
+        n_before = len(rt.people)
+        txt_before = g.dumps(rt)
+        st2 = rs.apply(rt, frag, rows_a, m_a, "")
+        check("research again: bringing in adds no one twice", len(rt.people) == n_before
+              and st2["added"] == 0 and st2["links"] == 0, st2)
+        check("research again: brought-in citations not repeated",
+              g.dumps(rt).count("Memorial 1") == txt_before.count("Memorial 1"))
+        # a tree id reused by someone else after a merge is not taken for the researched person
+        rt2 = g.loads(g.dumps(rt))
+        ben2 = rt2.people.pop("I1")
+        other = rt2.add_person("Rosalind", "Kessler", "F")
+        rt2.people.pop(other.id)
+        other.id = "I1"
+        rt2.people["I1"] = other
+        keep = rt2.add_person(ben2.birth_name.given, ben2.birth_name.surname, "M")
+        keep.birth.date = ben2.birth.date
+        _r3, m3 = rs.build_review(rt2, frag, None, keep.id, False)
+        check("research: a reused id is not matched to a different person", m3.get("A") == keep.id, m3)
         import json as _json
         (d / "out" / "sites.json").write_text(_json.dumps({"wanted": [
             {"host": "archives.example.gov", "why": "death index", "urls": ["https://archives.example.gov/x", "javascript:alert(1)"]},
