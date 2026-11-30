@@ -876,6 +876,95 @@ def main():
         check("follow-up brief points at the previous round and new sites",
               f"/workspace/{prev[0]}/" in b2 and "`www.example-family-pages.com`" in b2 and "only new findings" in b2)
         check("follow-up keeps the user's instructions", rs.last_instructions(d2) == "Look in Kansas.")
+    # ---- Merge two copies of one person: name and event citations, duplicate couples
+    mg = g.loads("""0 HEAD
+0 @A1@ INDI
+1 NAME Hedda Lorraine /Vandermeer/
+2 TYPE birth
+1 NAME Hedda Lorraine /Ostrander/
+2 TYPE married
+1 SEX F
+1 BIRT
+2 DATE 3 MAY 1851
+2 SOUR @S1@
+3 PAGE p. 4
+1 BURI
+2 PLAC Elm Cemetery, Ashdown, Kent County, Ontario
+1 SOUR @S1@
+2 PAGE p. 4
+0 @A2@ INDI
+1 NAME Hedda /Ostrander/
+2 TYPE married
+2 SOUR @S2@
+3 PAGE census: Hedda Ostrander
+1 NAME Hedda /Vandermeer/
+2 SOUR @S3@
+3 PAGE marriage: Hedda Vandermeer
+1 SEX F
+1 BIRT
+2 DATE 3 MAY 1851
+2 SOUR @S2@
+3 PAGE stone: 3 May 1851
+1 DEAT
+2 DATE 9 JUN 1910
+2 SOUR @S2@
+3 PAGE stone: 9 Jun 1910
+1 BURI
+2 PLAC Elm Cemetery, Kent County, Ontario
+2 SOUR @S2@
+3 PAGE stone
+1 SOUR @S1@
+2 PAGE p. 7
+0 @B1@ INDI
+1 NAME Rudolf /Ostrander/
+1 SEX M
+0 @B2@ INDI
+1 NAME Rudolf /Ostrander/
+1 SEX M
+0 @C1@ INDI
+1 NAME Ida /Ostrander/
+1 SEX F
+0 @F1@ FAM
+1 HUSB @B1@
+1 WIFE @A1@
+1 MARR
+2 DATE 1870
+0 @F2@ FAM
+1 HUSB @B2@
+1 WIFE @A2@
+1 MARR
+2 DATE 14 FEB 1870
+2 PLAC Ashdown, Kent County, Ontario
+2 SOUR @S3@
+3 PAGE marriage register
+1 CHIL @C1@
+0 @S1@ SOUR
+1 TITL Book
+0 @S2@ SOUR
+1 TITL Stone
+0 @S3@ SOUR
+1 TITL Register
+0 TRLR
+""")
+    mg.merge_people("A1", "A2")
+    mg.merge_people("B1", "B2")
+    hed = g.dumps(mg).split("\n0 @A1@ INDI")[1].split("\n0 ")[0]
+    check("merge: name citations stay on the matching name",
+          "SURN Ostrander\n2 TYPE married\n2 SOUR @S2@\n3 PAGE census: Hedda Ostrander" in hed
+          and "SURN Vandermeer\n2 SOUR @S3@\n3 PAGE marriage: Hedda Vandermeer" in hed, hed)
+    check("merge: both birth citations kept",
+          "3 PAGE p. 4" in hed.split("1 BIRT")[1].split("\n1 ")[0]
+          and "3 PAGE stone: 3 May 1851" in hed.split("1 BIRT")[1].split("\n1 ")[0], hed)
+    check("merge: death citation kept", "stone: 9 Jun 1910" in hed)
+    check("merge: burial source kept with the fuller place",
+          hed.count("1 BURI") == 1 and "3 PAGE stone\n" in hed + "\n", hed)
+    check("merge: separate citations of one source both kept", "2 PAGE p. 4" in hed and "2 PAGE p. 7" in hed, hed)
+    fm = [f for f in mg.families.values() if f.partner1 == "B1"]
+    fam_txt = g.dumps(mg).split("\n0 @F1@ FAM")[1].split("\n0 ")[0] if fm else ""
+    check("merge: the couple's two families become one", len(fm) == 1 and fm[0].id == "F1"
+          and fm[0].link("C1") is not None, [f.id for f in fm])
+    check("merge: marriage details and citation kept", fm and fm[0].marriage.date == "14 FEB 1870"
+          and fm[0].marriage.place == "Ashdown, Kent County, Ontario" and "PAGE marriage register" in fam_txt, fam_txt)
     # ---- WikiTree live
     if online:
         api = w.WikiTree()

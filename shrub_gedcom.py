@@ -468,7 +468,10 @@ def dumps(tree, privatize_living=False, program_version="1.0", hide_private=Fals
             for fid in fams_of.get(pid, []):
                 o.add(1, "FAMS", _ptr(fid))
             continue
-        name_extras = {n.value: n.children for n in p.extra if n.tag == "_NAMEX"}
+        name_extras, ev_extras = {}, {}       # several holders for one name / event: all are written
+        for n in p.extra:
+            if n.tag in ("_NAMEX", "_EVX"):
+                (name_extras if n.tag == "_NAMEX" else ev_extras).setdefault(n.value, []).extend(n.children)
         # preferred (current) name first, untyped; the name at birth next with TYPE birth
         order = list(enumerate(p.names or [Name()]))
         cur = [x for x in order if x[1].type == "current"][:1]
@@ -501,7 +504,6 @@ def dumps(tree, privatize_living=False, program_version="1.0", hide_private=Fals
         if p.pronouns:
             o.add(1, "FACT", _esc(p.pronouns))
             o.add(2, "TYPE", "Pronouns")
-        ev_extras = {n.value: n.children for n in p.extra if n.tag == "_EVX"}
         for tag, ev, flag in (("BIRT", p.birth, False), ("DEAT", p.death, p.deceased)):
             if ev.empty() and not flag and tag not in ev_extras:
                 continue

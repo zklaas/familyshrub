@@ -385,20 +385,27 @@ class Tree:
             old.given = bb.given if len(bb.given) > len(old.given) else old.given
             old.surname = bb.surname
             old.nickname = old.nickname or bb.nickname
-        for n in b.names:
-            same = next((m for m in a.names if m.surname == n.surname and n.type == m.type
+        name_map = {}                                  # b's name index -> a's, for name citations (_NAMEX)
+        for j, n in enumerate(b.names):
+            same = next((i for i, m in enumerate(a.names) if m.surname == n.surname and n.type == m.type
                          and (_expands(n.given, m.given) or _starts(n.given, m.given))), None)
             if same is not None:                       # "Oswin Eugene" fills out "Oswin E."
-                if len(n.given) > len(same.given):
-                    same.given = n.given
-                same.nickname = same.nickname or n.nickname
-                same.suffix = same.suffix or n.suffix
+                m = a.names[same]
+                if len(n.given) > len(m.given):
+                    m.given = n.given
+                m.nickname = m.nickname or n.nickname
+                m.suffix = m.suffix or n.suffix
+                name_map[j] = same
                 continue
-            if not any(n.full() == m.full() or (n.given, n.surname) == (m.given, m.surname) for m in a.names):
+            twin = next((i for i, m in enumerate(a.names)
+                         if n.full() == m.full() or (n.given, n.surname) == (m.given, m.surname)), None)
+            if twin is None:
                 kind = n.type
                 if kind in ("birth", "current") and any(m.type == kind for m in a.names):
                     kind = "aka"           # keep one name at birth and one current name
                 a.names.append(Name(n.given, n.surname, kind, n.nickname, n.suffix, n.private))
+                twin = len(a.names) - 1
+            name_map[j] = twin
         if a.sex == "U":
             a.sex = b.sex
         a.gender = a.gender or b.gender
@@ -430,12 +437,26 @@ class Tree:
             if not any((x.date, x.reason) == (nc.date, nc.reason) for x in a.name_changes):
                 a.name_changes.append(nc)
         for node in b.extra:                           # the same fact twice -> one, details combined
+            if node.tag in ("_NAMEX", "_EVX"):         # citations on a name / on birth or death
+                value = node.value
+                if node.tag == "_NAMEX":
+                    value = str(name_map.get(int(value), 0) if value.isdigit() else 0)
+                holder = next((x for x in a.extra if x.tag == node.tag and x.value == value), None)
+                if holder is None:
+                    a.extra.append(type(node)(node.tag, value, children=list(node.children)))
+                else:
+                    _add_new_children(holder, node.children)
+                continue
+            if node.value.startswith("@"):             # SOUR @S1@ with its own PAGE: a separate citation
+                if not any(_node_key(x) == _node_key(node) for x in a.extra):
+                    a.extra.append(node)
+                continue
             twin = next((x for x in a.extra if _same_fact(x, node)), None)
             if twin is None:
                 a.extra.append(node)
             else:
-                have = {c.tag for c in twin.children}
-                twin.children += [c for c in node.children if c.tag not in have]
+                _add_new_children(twin, [c for c in node.children if not (
+                    c.tag in ("DATE", "PLAC", "TYPE") and twin.first(c.tag) is not None)])
                 d_old, d_new = twin.first("DATE"), node.first("DATE")
                 if d_old is not None and d_new is not None and _more_exact(d_new.value, d_old.value):
                     d_old.value = d_new.value              # 14 MAY 1868 beats 1868
@@ -466,9 +487,66 @@ class Tree:
         del self.people[gone]
         if self.home == gone:
             self.home = keep
+        # two copies of one couple (each copy had its own family) -> one family
+        mine = [f for f in self.families.values() if keep in (f.partner1, f.partner2)]
+        for i, f in enumerate(mine):
+            for g in mine[i + 1:]:
+                if g.id in self.families and f.id in self.families \
+                        and set(f.partners()) == set(g.partners()):
+                    self._fold_family(f, g)
+
+    def _fold_family(self, f, g):
+        """Fold family g into f (same partners): children, marriage, divorce, notes, sources."""
+        for l in g.children:
+            if f.link(l.child) is None:
+                f.children.append(l)
+        for flag, ev, word in (("married", "marriage", "Marriage"), ("divorced", "divorce", "Divorce")):
+            if not getattr(g, flag):
+                continue
+            setattr(f, flag, True)
+            ef, eg = getattr(f, ev), getattr(g, ev)
+            if _more_exact(eg.date, ef.date):
+                ef.date = eg.date
+            elif ef.date and eg.date and ef.date.upper() != eg.date.upper() and not _more_exact(ef.date, eg.date):
+                line = f"{word} date also given as {eg.date}."
+                if line not in f.note:
+                    f.note = (f.note + "\n" + line).strip()
+            ef.date = ef.date or eg.date
+            if ef.place and eg.place and more_specific_place(eg.place, ef.place):
+                ef.place = eg.place
+            elif ef.place and eg.place and not same_place(ef.place, eg.place) \
+                    and not more_specific_place(ef.place, eg.place):
+                line = f"{word} place also given as {eg.place}."
+                if line not in f.note:
+                    f.note = (f.note + "\n" + line).strip()
+            ef.place = ef.place or eg.place
+        if g.note and g.note not in f.note:
+            f.note = (f.note + "\n\n" + g.note).strip()
+        for node in g.extra:
+            holder = next((x for x in f.extra if node.tag == "_EVX" and x.tag == "_EVX"
+                           and x.value == node.value), None)
+            if holder is not None:
+                _add_new_children(holder, node.children)
+            elif not any(_node_key(x) == _node_key(node) for x in f.extra):
+                f.extra.append(node)
+        del self.families[g.id]
 
 
 ONCE_EVENTS = {"BURI", "CREM", "CHR", "BAPM"}
+
+
+def _node_key(n):
+    """a GEDCOM node and everything under it, comparable"""
+    return (n.tag, n.value, tuple(_node_key(c) for c in n.children))
+
+
+def _add_new_children(node, kids):
+    """append the sub-records of `kids` that `node` does not already hold word for word"""
+    have = {_node_key(c) for c in node.children}
+    for c in kids:
+        if _node_key(c) not in have:
+            node.children.append(c)
+            have.add(_node_key(c))
 
 
 def _same_fact(x, y):
