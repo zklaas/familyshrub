@@ -5,10 +5,11 @@
 
 A family tree that keeps **birth, adoptive, step and foster families separately tracked**. Each child has its own
 relation to *each* parent, so someone with a birth father and an adoptive father has both fathers'
-sides in full. Each relative is labelled with the side they come through ("adoptive grandfather",
-"half-brother", "first cousin — via birth father"). Research with Claude now runs on Linux, Windows and
-macOS: its locked-down claude-docker container works with Docker Desktop on Windows (which needs WSL2)
-and macOS.
+sides in full. Research with Claude now runs on Linux, Windows and macOS: its locked-down
+claude-docker container works with Docker Desktop on Windows (which needs WSL2) and macOS.
+
+Each relative is labelled with the side they come through ("adoptive grandfather", "half-brother",
+"first cousin — via birth father").
 
 Each person has a **name at birth** and, if it changed, a **current name**, plus any other names.
 **Sex assigned at birth** and **gender** are separate: gender can be woman, man, nonbinary,
