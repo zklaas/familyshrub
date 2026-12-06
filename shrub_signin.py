@@ -127,12 +127,7 @@ class Session:
         self._read(2)
         os.write(self.fd, b"\r")                # "Press Enter to continue", if shown
         self._read(2)
-        os.write(self.fd, b"\x1b")              # out of any menu
-        os.write(self.fd, b"/exit\r")
-        try:
-            self.proc.wait(timeout=60)
-        except subprocess.TimeoutExpired:
-            self.stop()
+        self._quit()
         state, text = review.signin_state()
         if state in ("ok", "renews") and review.signin_expiry() > before:
             return True, text
@@ -144,19 +139,49 @@ class Session:
                "The sign-in was not saved.")
         return False, why + "\n\nLast thing Claude showed:\n" + screen
 
+    def _keys(self, data: bytes, pause=0.6):
+        """Type, then give Claude time to react. Keys are sent apart on purpose:
+        Esc followed at once by "/" reads as one Alt+/ keypress, and text arriving
+        with its Enter in one piece reads as a paste, not a submitted command."""
+        try:
+            os.write(self.fd, data)
+        except OSError:
+            return
+        self._read(pause)
+
+    def _quit(self):
+        """End Claude so the launcher saves the sign-in: /exit, then Ctrl+C twice,
+        then SIGTERM to the launcher (which also saves it as it cleans up)."""
+        if not self.proc or self.proc.poll() is not None:
+            return
+        self._keys(b"\x1b")                     # out of any menu
+        self._keys(b"\x15", 0.3)                # clear the prompt line (Ctrl+U)
+        self._keys(b"/exit", 0.8)
+        self._keys(b"\r", 0.3)
+        try:
+            self.proc.wait(timeout=20)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+        self.log("Closing Claude…")
+        self._keys(b"\x03", 0.8)                # Ctrl+C twice: Claude Code's own quit
+        self._keys(b"\x03", 0.3)
+        try:
+            self.proc.wait(timeout=20)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            os.killpg(self.proc.pid, signal.SIGTERM)
+            self.proc.wait(timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
     def stop(self):
-        """Cancel: end Claude (the launcher still cleans up its containers)."""
+        """Cancel (or finish): end Claude; the launcher saves any sign-in and
+        cleans up its containers."""
         if self.proc and self.proc.poll() is None:
-            try:
-                os.write(self.fd, b"\x1b")
-                os.write(self.fd, b"/exit\r")
-                self.proc.wait(timeout=20)
-            except (OSError, subprocess.TimeoutExpired):
-                try:
-                    os.killpg(self.proc.pid, signal.SIGTERM)
-                    self.proc.wait(timeout=20)
-                except (OSError, subprocess.TimeoutExpired):
-                    pass
+            self._quit()
         if self.fd is not None:
             try:
                 os.close(self.fd)
