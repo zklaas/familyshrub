@@ -53,6 +53,89 @@ def sample():
     return t, ids
 
 
+def platforms():
+    """Research with Claude on Linux, Windows and macOS: FamilyShrub and its launcher must
+    agree on where the launcher keeps its sign-in and where it is installed, and Claude's
+    window must open the right way on each."""
+    import importlib.machinery
+    import importlib.util
+    import shutil
+    import subprocess
+    from pathlib import Path
+    import shrub_research as rs
+    tmp = Path(tempfile.mkdtemp(prefix="familyshrub-platforms-"))
+    lpath = rs.HERE / rs.LAUNCHER / rs.LAUNCHER
+    loader = importlib.machinery.SourceFileLoader("fs_launcher_under_test", str(lpath))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    L = importlib.util.module_from_spec(spec)
+    loader.exec_module(L)
+    saved = (rs.WINDOWS, rs.MACOS, L.WINDOWS, L.MACOS, rs.launcher, subprocess.Popen)
+    env = dict(os.environ)
+    os.environ.update(APPDATA=str(tmp / "Roaming"), LOCALAPPDATA=str(tmp / "Local"))
+    started = []
+
+    class FakePopen:
+        def __init__(self, argv, **kw):
+            started.append((list(argv), kw))
+    try:
+        for name, win, mac in (("Linux", False, False), ("Windows", True, False), ("macOS", False, True)):
+            rs.WINDOWS, rs.MACOS, L.WINDOWS, L.MACOS = win, mac, win, mac
+            check(f"{name}: FamilyShrub and its launcher agree on the launcher's sign-in folder",
+                  rs._launcher_data() == L._folders()[1], (rs._launcher_data(), L._folders()))
+            check(f"{name}: FamilyShrub looks for the launcher where it is installed",
+                  rs.bin_dir() == L.bin_dir(), (rs.bin_dir(), L.bin_dir()))
+        rs.launcher = lambda: "/x/claude-familyshrub-docker"
+        rs.WINDOWS, rs.MACOS = False, True
+        check("macOS: the launcher runs with this Python (a Finder app may find no python3)",
+              rs.launcher_argv() == [sys.executable, "/x/claude-familyshrub-docker"], rs.launcher_argv())
+        rs.WINDOWS, rs.MACOS = False, False
+        check("Linux: the launcher runs by itself", rs.launcher_argv() == ["/x/claude-familyshrub-docker"])
+        # Claude's window, per OS (nothing is started: Popen is a stand-in)
+        subprocess.Popen = FakePopen
+        d = tmp / "research" / "I1-a person"
+        (d / "out").mkdir(parents=True)
+        for name, win, mac in (("Linux", False, False), ("Windows", True, False), ("macOS", False, True)):
+            rs.WINDOWS, rs.MACOS = win, mac
+            started.clear()
+            rs.launch(d, ["www.wikitree.com"])
+            argv, kw = started[0]
+            if name == "Linux":
+                ok = argv[:2] == ["/x/claude-familyshrub-docker", "--gui"] and "--allow-host" in argv
+            elif name == "Windows":
+                ok = argv[0] == sys.executable and "--gui" not in argv and "creationflags" in kw
+            else:
+                ok = (argv[0] == "osascript" and "--gui" not in argv[-1] and "'" + str(d.resolve()) + "'" in argv[-1]
+                      and "busy of t" in argv[2])
+            check(f"{name}: the research opens Claude's window the {name} way", ok, (argv, kw))
+        rs.launcher = saved[4]
+        subprocess.Popen = saved[5]
+        L.WINDOWS, L.MACOS = False, True
+        for bad in ("/Users", "/Volumes/Backup", str(Path.home()), "/"):
+            check(f"macOS: {bad} refused as a launch folder", L.refused_workspace(Path(bad)) is not None)
+        check("macOS: a research folder is accepted", L.refused_workspace(d) is None, L.refused_workspace(d))
+    finally:
+        rs.WINDOWS, rs.MACOS, L.WINDOWS, L.MACOS, rs.launcher, subprocess.Popen = saved
+        os.environ.clear()
+        os.environ.update(env)
+    # --install, into a throwaway home; a Windows checkout's CRLF must not reach the containers
+    src = tmp / "launcher-src"
+    shutil.copytree(rs.HERE / rs.LAUNCHER, src)
+    (src / "proxy" / "squid.conf").write_bytes((src / "proxy" / "squid.conf").read_bytes().replace(b"\n", b"\r\n"))
+    home = tmp / "home"
+    home.mkdir()
+    r = subprocess.run([sys.executable, str(src / rs.LAUNCHER), "--install"], capture_output=True, text=True,
+                       env=dict(os.environ, HOME=str(home), USERPROFILE=str(home)), timeout=60)
+    conf = home / ".config" / rs.LAUNCHER
+    check("--install installs the launcher and its build files", r.returncode == 0
+          and (home / ".local" / "bin" / rs.LAUNCHER).is_file() and (conf / "Dockerfile").is_file()
+          and (conf / "policy" / "managed-settings.json").is_file(), r.stdout + r.stderr)
+    check("--install gives the containers Linux line endings",
+          b"\r" not in (conf / "proxy" / "squid.conf").read_bytes())
+    check("--install sets the research folder as the default launch folder",
+          (conf / "default-workspace").read_text().strip() == str(home / "Documents" / "FamilyShrub" / "research"))
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     online = "--online" in sys.argv
     # ---- dates
@@ -1001,6 +1084,8 @@ def main():
           and fm[0].link("C1") is not None, [f.id for f in fm])
     check("merge: marriage details and citation kept", fm and fm[0].marriage.date == "14 FEB 1870"
           and fm[0].marriage.place == "Ashdown, Kent County, Ontario" and "PAGE marriage register" in fam_txt, fam_txt)
+    # ---- Research with Claude on each OS
+    platforms()
     # ---- WikiTree live
     if online:
         api = w.WikiTree()

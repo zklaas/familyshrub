@@ -6,7 +6,9 @@
 A family tree that keeps **birth, adoptive, step and foster families separately tracked**. Each child has its own
 relation to *each* parent, so someone with a birth father and an adoptive father has both fathers'
 sides in full. Each relative is labelled with the side they come through ("adoptive grandfather",
-"half-brother", "first cousin — via birth father").
+"half-brother", "first cousin — via birth father"). Research with Claude now runs on Linux, Windows and
+macOS: its locked-down claude-docker container works with Docker Desktop on Windows (which needs WSL2)
+and macOS.
 
 Each person has a **name at birth** and, if it changed, a **current name**, plus any other names.
 **Sex assigned at birth** and **gender** are separate: gender can be woman, man, nonbinary,
@@ -31,7 +33,7 @@ It needs Python 3.10 or newer and PyQt6, and runs on Linux, Windows and macOS:
 
 Without git, use **Code ▸ Download ZIP** on this page and unzip it first.
 
-## Research with Claude (Linux)
+## Research with Claude
 
 **Person ▸ Research with Claude…** (Ctrl+R) asks Claude to look for more about the selected person:
 missing dates and places, parents, spouses, burial, and sources for what the tree already says. Claude
@@ -62,10 +64,18 @@ and FamilyShrub adds them to your list and opens a follow-up Claude that reads t
 lets it reach them at once instead. Sites known to refuse automated access (Find a Grave,
 FamilySearch, WikiTree's web pages…) are left off the list; Claude names them as places to search by hand.
 
-Setup (once): `bash claude-familyshrub-docker/install.sh` (also run by `install-desktop.sh`), Docker, xterm,
-and a Claude account (Pro, Max, Team or Enterprise): *Sign in to Claude…* in the research window.
-The first research builds the container images (a few minutes). On Windows and macOS the research
-itself is not available, but findings from a research done on Linux can be reviewed there.
+Setup (once): a Claude account (Pro, Max, Team or Enterprise) — *Sign in to Claude…* in the research
+window — and Docker:
+
+- **Linux:** Docker and xterm; `bash claude-familyshrub-docker/install.sh` (also run by
+  `install-desktop.sh`). Claude opens in its own xterm window.
+- **Windows:** Docker Desktop, which **depends on WSL2** (the Windows Subsystem for Linux, version 2;
+  Docker Desktop's installer sets it up). `install.ps1` installs the container launcher. Claude opens
+  in a console window. See [WINDOWS.md](WINDOWS.md).
+- **macOS:** Docker Desktop. `install-macos.sh` installs the container launcher. Claude opens in a
+  Terminal window. See [MACOS.md](MACOS.md).
+
+The first research builds the container images (a few minutes).
 
 ## How relations are written in the GEDCOM file
 

@@ -35,7 +35,22 @@ from shrub_model import (Tree, Person, Name, Event, same_place, more_specific_pl
 
 LAUNCHER = "claude-familyshrub-docker"
 HERE = Path(__file__).resolve().parent
-DATA = Path.home() / ".local" / "share" / LAUNCHER
+HOME = Path.home()
+WINDOWS = os.name == "nt"
+MACOS = sys.platform == "darwin"
+
+
+def _launcher_data():
+    """claude-familyshrub-docker's data folder (its sign-in): the place the launcher
+    itself uses on this OS (see its _folders())."""
+    if WINDOWS:
+        return Path(os.environ.get("LOCALAPPDATA") or HOME / "AppData" / "Local") / LAUNCHER
+    if MACOS:
+        return HOME / "Library" / "Application Support" / LAUNCHER / "Data"
+    return HOME / ".local" / "share" / LAUNCHER
+
+
+DATA = _launcher_data()
 CREDS = DATA / "credentials.json"
 
 
@@ -104,35 +119,117 @@ EVENT_LABEL = {"BURI": "Burial", "CHR": "Christening", "BAPM": "Baptism", "CREM"
 
 
 # ---- the launcher and its sign-in ------------------------------------------------------
-# claude-familyshrub-docker needs Docker, xterm and a Unix terminal (pty): Linux only.
-# Everything else (including reviewing findings copied over from Linux) works on any OS.
-SUPPORTED = sys.platform.startswith("linux")
+# claude-familyshrub-docker runs Claude in Docker: Docker Engine on Linux (Claude's
+# window is an xterm), Docker Desktop on Windows (which needs WSL2; Claude's window is
+# a console window) and macOS (a Terminal window).
+SUPPORTED = WINDOWS or MACOS or sys.platform.startswith("linux")
+# Windows: console programs started from FamilyShrub (pythonw, no console) would each
+# flash a console window up unless told not to make one.
+NO_WINDOW = {"creationflags": 0x08000000} if WINDOWS else {}        # CREATE_NO_WINDOW
+
+
+def bin_dir():
+    """Where the launcher is installed (as its --install, or install.sh, puts it)."""
+    if WINDOWS:
+        return Path(os.environ.get("LOCALAPPDATA") or HOME / "AppData" / "Local") / "Programs" / "FamilyShrub" / "bin"
+    return HOME / ".local" / "bin"
+
+
+def _extend_path():
+    """Add the folders that hold `docker` and the launcher to PATH, for this process
+    and everything it starts. An app opened from the macOS Finder gets only
+    /usr/bin:/bin:/usr/sbin:/sbin, without Docker Desktop's /usr/local/bin."""
+    if WINDOWS:
+        extra = [Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Docker" / "Docker" / "resources" / "bin"]
+    elif MACOS:
+        extra = [Path("/usr/local/bin"), Path("/opt/homebrew/bin"), HOME / ".docker" / "bin",
+                 Path("/Applications/Docker.app/Contents/Resources/bin")]
+    else:
+        extra = []
+    have = os.environ.get("PATH", "").split(os.pathsep)
+    add = [str(p) for p in [bin_dir(), *extra] if p.is_dir() and str(p) not in have]
+    if add:
+        os.environ["PATH"] = os.pathsep.join(add + [h for h in have if h])
+
+
+_extend_path()
 
 
 def launcher():
+    """The installed launcher script, or None."""
     if not SUPPORTED:
         return None
+    q = bin_dir() / LAUNCHER
+    if WINDOWS or MACOS:
+        return str(q) if q.is_file() else None
     p = shutil.which(LAUNCHER)
     if p:
         return p
-    q = Path.home() / ".local" / "bin" / LAUNCHER
     return str(q) if q.exists() else None
 
 
+def launcher_argv(console=False):
+    """How to start the launcher, or None. On Windows and macOS it runs with this
+    Python: Windows can't run a script by its #! line, and an app opened from the
+    Finder may find no python3 (or only Apple's stub, which asks to install tools).
+    console: Windows, for a launch in a console window of its own: python.exe, not
+    the pythonw.exe the Start-menu shortcut runs FamilyShrub with."""
+    exe = launcher()
+    if not exe:
+        return None
+    if not (WINDOWS or MACOS):
+        return [exe]
+    py = sys.executable
+    if console and WINDOWS and os.path.basename(py).lower() == "pythonw.exe":
+        con = os.path.join(os.path.dirname(py), "python.exe")
+        if os.path.isfile(con):
+            py = con
+    return [py, exe]
+
+
 def install_hint():
+    if WINDOWS:
+        return f"powershell -ExecutionPolicy Bypass -File \"{HERE / 'install.ps1'}\""
+    if MACOS:
+        return f"bash \"{HERE / 'install-macos.sh'}\""
     return f"bash {HERE / LAUNCHER / 'install.sh'}"
 
 
+def docker_hint():
+    """What to install for Docker, or '' when the docker command is there."""
+    if shutil.which("docker"):
+        return ""
+    if WINDOWS:
+        return ("Docker Desktop is not installed. Research with Claude needs it: "
+                "https://docs.docker.com/desktop/setup/install/windows-install/ "
+                "(it needs WSL2, which its installer sets up).")
+    if MACOS:
+        return ("Docker Desktop is not installed. Research with Claude needs it: "
+                "https://docs.docker.com/desktop/setup/install/mac-install/")
+    return ("Docker is not installed. Research with Claude needs it: "
+            "sudo apt install -y docker.io && sudo usermod -aG docker $USER (then log in again).")
+
+
+def docker_not_running():
+    """What to do when Docker is installed but does not answer."""
+    if WINDOWS or MACOS:
+        return ("Docker Desktop is not running. Start it, wait until it says it is running, "
+                "and try again." + ("\n\nIf Docker Desktop reports a WSL problem, type  wsl --update  "
+                                   "in PowerShell and start it again." if WINDOWS else ""))
+    return ("Docker is not running (or you are not in the docker group). Start it with:\n\n"
+            "sudo systemctl start docker")
+
+
 def unavailable():
-    """why Research with Claude can't start here, or None when the launcher is installed"""
+    """why Research with Claude can't start here, or None when it can"""
     if not SUPPORTED:
-        return ("Research with Claude runs on Linux only: Claude works inside a locked-down "
-                "Docker container that FamilyShrub opens in a Linux terminal window.\n\n"
-                "Everything else in FamilyShrub works here, and findings from a research done "
-                "on Linux can be reviewed here (Person \u25b8 Claude's findings\u2026).")
-    if launcher():
-        return None
-    return f"{LAUNCHER} is not installed. Run:\n\n{install_hint()}"
+        return ("Research with Claude needs Linux, Windows or macOS with Docker: Claude works "
+                "inside a locked-down Docker container. Everything else in FamilyShrub works here, "
+                "and findings from a research done elsewhere can be reviewed here "
+                "(Person \u25b8 Claude's findings\u2026).")
+    if not launcher():
+        return f"{LAUNCHER} is not installed. Run:\n\n{install_hint()}"
+    return docker_hint() or None
 
 
 def signin_expiry():
@@ -165,7 +262,7 @@ def docker_ok(timeout=15):
         return False
     try:
         return subprocess.run([exe, "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                              timeout=timeout).returncode == 0
+                              timeout=timeout, **NO_WINDOW).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
 
@@ -213,10 +310,10 @@ def living_ok(d):
 def allow_now(hosts):
     """Let running Claude windows reach these hosts at once (no restart).  Returns the
     launcher's messages."""
-    exe = launcher()
+    argv = launcher_argv()
     msgs = []
     for h in hosts:
-        r = subprocess.run([exe, "--allow", h], capture_output=True, text=True, timeout=60)
+        r = subprocess.run([*argv, "--allow", h], capture_output=True, text=True, timeout=60, **NO_WINDOW)
         msgs.append((r.stdout + r.stderr).strip())
     return msgs
 
@@ -591,35 +688,67 @@ def prepare(tree, pid, root, hosts, extra="", subject_living_ok=False, new_hosts
     return d
 
 
+def _open_window(argv, cwd, log=None):
+    """Start the launcher in a window of its own; returns a Popen that ends when that
+    window's Claude session ends.
+      Linux: the launcher's own xterm window (--gui), its messages in log.
+      Windows: a console window (python.exe running the launcher in terminal mode).
+      macOS: a Terminal window, through osascript, which waits until it is done (the
+      first time, macOS asks whether FamilyShrub may control Terminal)."""
+    if WINDOWS:
+        return subprocess.Popen(argv, cwd=str(cwd), creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+    if MACOS:
+        import shlex
+        cmd = f"cd {shlex.quote(str(cwd))} && exec {' '.join(shlex.quote(a) for a in argv)}"
+        script = ('on run argv\n'
+                  '  tell application "Terminal"\n'
+                  '    activate\n'
+                  '    set t to do script (item 1 of argv)\n'
+                  '    delay 3\n'
+                  '    repeat while busy of t\n'
+                  '      delay 2\n'
+                  '    end repeat\n'
+                  '  end tell\n'
+                  'end run')
+        return subprocess.Popen(["osascript", "-e", script, cmd], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    out = open(log, "w", encoding="utf-8") if log else subprocess.DEVNULL
+    try:
+        return subprocess.Popen([argv[0], "--gui", *argv[1:]], stdin=subprocess.DEVNULL, stdout=out,
+                                stderr=subprocess.STDOUT, start_new_session=True, cwd=str(cwd))
+    finally:
+        if log:
+            out.close()
+
+
 def launch(d, hosts):
     """Open the Claude window on the research folder; returns (Popen, log path)."""
-    exe = launcher()
-    if not exe:
+    argv = launcher_argv(console=True)
+    if not argv:
         raise FileNotFoundError(unavailable())
     d = Path(d).resolve()
-    argv = [exe, "--gui", str(d), "--write", str(d / "out"), "--brief-file", str(d / "brief.md"),
+    args = [str(d), "--write", str(d / "out"), "--brief-file", str(d / "brief.md"),
             "--settings-file", str(d / ".session-settings.json")]
     for h in hosts:
-        argv += ["--allow-host", h]
+        args += ["--allow-host", h]
     log = d / "launch.log"
-    fh = open(log, "w", encoding="utf-8")
-    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
-                            start_new_session=True, cwd=str(d))
-    fh.close()
+    if WINDOWS or MACOS:
+        log.write_text("Claude runs in a window of its own; its messages are shown there.\n", encoding="utf-8")
+        proc = _open_window(argv + args, d)
+    else:
+        proc = _open_window(argv + args, d, log)
     return proc, log
 
 
 def signin_launch(root):
     """The Claude window straight on /login, in an empty folder (fallback sign-in)."""
-    exe = launcher()
-    if not exe:
+    argv = launcher_argv(console=True)
+    if not argv:
         raise FileNotFoundError(unavailable())
     d = Path(root) / ".signin"
     d.mkdir(parents=True, exist_ok=True)
     (d / "prompt.md").write_text("/login\n", encoding="utf-8")
-    return subprocess.Popen([exe, "--gui", str(d.resolve()), "--prompt-file", str((d / "prompt.md").resolve())],
-                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                            start_new_session=True)
+    return _open_window(argv + [str(d.resolve()), "--prompt-file", str((d / "prompt.md").resolve())], d)
 
 
 # ---- reading Claude's findings -----------------------------------------------------------

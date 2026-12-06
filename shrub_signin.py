@@ -9,20 +9,27 @@ This drives that conversation through a pseudo-terminal:
   3. read the sign-in link out of the output   -> shown with an Open button
   4. type the code the person pastes            -> Claude finishes the sign-in
   5. /exit, so the launcher saves the new sign-in
+
+Windows has no pseudo-terminal (CONSOLE is true there): ConsoleSession opens the
+same Claude sign-in in a console window of its own, the person follows it there and
+types /exit, and the sign-in is judged by the saved credentials afterwards.
 """
 
 from __future__ import annotations
 
-import fcntl
 import os
-import pty
 import re
 import select
 import signal
 import struct
 import subprocess
-import termios
 import time
+
+CONSOLE = os.name == "nt"
+if not CONSOLE:                 # Linux and macOS: a pseudo-terminal
+    import fcntl
+    import pty
+    import termios
 
 import shrub_research as review
 
@@ -71,8 +78,8 @@ class Session:
 
     def start(self) -> str:
         """Start Claude on /login and return the sign-in link."""
-        exe = review.launcher()
-        if not exe:
+        argv = review.launcher_argv()
+        if not argv:
             raise RuntimeError("claude-familyshrub-docker is not installed")
         review.SIGNIN_DIR.mkdir(parents=True, exist_ok=True)
         (review.SIGNIN_DIR / "prompt.md").write_text("/login\n", encoding="utf-8")
@@ -81,7 +88,7 @@ class Session:
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 1000, 0, 0))
         env = dict(os.environ, COLUMNS="1000", LINES="50", TERM="xterm-256color")
         self.proc = subprocess.Popen(
-            [exe, str(review.SIGNIN_DIR.resolve()), "--prompt-file",
+            [*argv, str(review.SIGNIN_DIR.resolve()), "--prompt-file",
              str((review.SIGNIN_DIR / "prompt.md").resolve())],
             stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True,
             cwd=str(review.SIGNIN_DIR))
@@ -188,3 +195,44 @@ class Session:
             except OSError:
                 pass
             self.fd = None
+
+
+class ConsoleSession:
+    """Windows: the sign-in in a console window of its own (no pseudo-terminal to
+    drive it through). start() opens it; wait() blocks until it is closed and says
+    whether a newer sign-in was saved."""
+
+    def __init__(self, log=print):
+        self.log = log
+        self.proc = None
+        self.before = 0.0
+
+    def start(self) -> str:
+        argv = review.launcher_argv(console=True)
+        if not argv:
+            raise RuntimeError("claude-familyshrub-docker is not installed")
+        review.SIGNIN_DIR.mkdir(parents=True, exist_ok=True)
+        (review.SIGNIN_DIR / "prompt.md").write_text("/login\n", encoding="utf-8")
+        self.before = review.signin_expiry()
+        self.proc = subprocess.Popen(
+            [*argv, str(review.SIGNIN_DIR.resolve()), "--prompt-file",
+             str((review.SIGNIN_DIR / "prompt.md").resolve())],
+            cwd=str(review.SIGNIN_DIR), creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+        return ""
+
+    def wait(self) -> tuple[bool, str]:
+        self.proc.wait()
+        state, text = review.signin_state()
+        if state in ("ok", "renews") and review.signin_expiry() > self.before:
+            return True, text
+        if state == "ok":
+            return True, text + " (it was already current)"
+        return False, ("The sign-in was not saved. Sign in again, and when the Claude window says "
+                       "you are signed in, type /exit and press Enter there (closing the window "
+                       "with its X does not save the sign-in).")
+
+    def stop(self):
+        """Cancel: close the Claude window. Its containers are removed the next
+        time Claude starts."""
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()

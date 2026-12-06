@@ -5,7 +5,9 @@
 #
 # Creates .venv in this folder with PyQt6, writes the `familyshrub` command into
 # ~/.local/bin, and puts a FamilyShrub app (with its icon) in ~/Applications, so it
-# opens from Launchpad, Spotlight or the Dock.
+# opens from Launchpad, Spotlight or the Dock. Also installs claude-familyshrub-docker
+# (the locked-down container Claude runs in for Research with Claude) into ~/.local/bin.
+# Research with Claude needs Docker Desktop.
 # Settings go to ~/Library/Application Support/FamilyShrub; your family file defaults
 # to ~/Documents/FamilyShrub/family.ged.
 set -euo pipefail
@@ -69,6 +71,9 @@ EOT
 chmod +x "$BIN_DIR/familyshrub"
 echo "Installed: $BIN_DIR/familyshrub"
 
+# claude-familyshrub-docker, the container Claude runs in (into ~/.local/bin too)
+"$VENV/bin/python" "$APP_DIR/claude-familyshrub-docker/claude-familyshrub-docker" --install
+
 # FamilyShrub.app in ~/Applications
 APP="$APPS_DIR/$NAME.app"
 rm -rf "$APP"
@@ -94,6 +99,7 @@ cat > "$APP/Contents/Info.plist" <<EOT
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppleEventsUsageDescription</key><string>FamilyShrub opens Research with Claude in a Terminal window.</string>
 </dict>
 </plist>
 EOT
@@ -101,6 +107,12 @@ LSREG=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchService
 [ -x "$LSREG" ] && "$LSREG" -f "$APP" >/dev/null 2>&1 || true
 echo "App: $APP  (in Launchpad and Spotlight)"
 
+if ! command -v docker >/dev/null 2>&1 && [ ! -x /usr/local/bin/docker ] && [ ! -x "$HOME/.docker/bin/docker" ]; then
+  echo
+  echo "Research with Claude needs Docker Desktop, which is not installed yet:"
+  echo "    brew install --cask docker        or https://docs.docker.com/desktop/setup/install/mac-install/"
+fi
+echo
 case ":$PATH:" in
   *":$BIN_DIR:"*) echo "Done. Run it with:  familyshrub      (or open $NAME from Launchpad)" ;;
   *) echo "Done. Open $NAME from Launchpad, or add $BIN_DIR to your PATH to use \`familyshrub\`:"

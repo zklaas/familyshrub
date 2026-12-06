@@ -3,9 +3,13 @@
 #   powershell -ExecutionPolicy Bypass -File install.ps1
 #
 # Creates .venv in this folder with PyQt6, writes a `familyshrub` command into a
-# per-user bin folder on PATH, and adds a Start-menu shortcut with the FamilyShrub icon.
-# Settings go to %APPDATA%\FamilyShrub; your family file defaults to
-# Documents\FamilyShrub\family.ged.
+# per-user bin folder on PATH, adds a Start-menu shortcut with the FamilyShrub icon, and
+# installs claude-familyshrub-docker (the locked-down container Claude runs in for
+# Research with Claude) next to that command. Settings go to %APPDATA%\FamilyShrub;
+# your family file defaults to Documents\FamilyShrub\family.ged.
+#
+# Research with Claude needs Docker Desktop, which on Windows needs WSL2 (the Windows
+# Subsystem for Linux, version 2). Docker Desktop's installer sets WSL2 up.
 param([string]$BinDir = "")
 
 Set-StrictMode -Version Latest
@@ -62,6 +66,10 @@ if (($userPath -split ';') -notcontains $BinDir) {
     Write-Host "Added $BinDir to your PATH (open a new terminal to use it)."
 }
 
+# claude-familyshrub-docker, the container Claude runs in (into the same bin folder)
+& $vpy (Join-Path $AppDir 'claude-familyshrub-docker\claude-familyshrub-docker') --install
+if ($LASTEXITCODE -ne 0) { throw "Installing claude-familyshrub-docker failed" }
+
 # Start-menu shortcut (pythonw: no console window)
 $startMenu = Join-Path ([Environment]::GetFolderPath('Programs')) 'FamilyShrub.lnk'
 $ws = New-Object -ComObject WScript.Shell
@@ -73,5 +81,23 @@ $lnk.IconLocation = (Join-Path $AppDir 'icons\familyshrub.ico')
 $lnk.Description = 'A family tree that keeps birth, adoptive, step and foster families separately tracked'
 $lnk.Save()
 Write-Host "Start menu: $startMenu"
+
+# What Research with Claude still needs
+$wslOk = $false
+try {
+    $null = & wsl.exe --status 2>$null
+    $wslOk = ($LASTEXITCODE -eq 0)
+} catch { }
+if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+    Write-Host ""
+    Write-Host "Research with Claude needs Docker Desktop, which is not installed yet:"
+    Write-Host "    winget install --id Docker.DockerDesktop -e"
+    Write-Host "  or https://docs.docker.com/desktop/setup/install/windows-install/"
+    Write-Host "Docker Desktop needs WSL2; its installer sets it up (or run:  wsl --install  and restart)."
+} elseif (-not $wslOk) {
+    Write-Host ""
+    Write-Host "Docker Desktop needs WSL2, which did not answer. Run:  wsl --install   (then restart)"
+}
+Write-Host ""
 Write-Host "Done. Run it with:  familyshrub      (or from the Start menu)"
 Write-Host "Your tree is kept in Documents\FamilyShrub\family.ged (File > Open for another GEDCOM file)."

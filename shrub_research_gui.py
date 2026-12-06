@@ -79,9 +79,7 @@ def start_research(parent, win, pid, hosts, extra, living, new_hosts=None):
     finally:
         QApplication.restoreOverrideCursor()
     if not docker:
-        QMessageBox.warning(parent, "Research with Claude",
-                            "Docker is not running (or you are not in the docker group). Start it with:\n\n"
-                            "sudo systemctl start docker")
+        QMessageBox.warning(parent, "Research with Claude", research.docker_not_running())
         return False
     root = research.research_root(win.path)
     try:
@@ -222,11 +220,15 @@ class SigninDialog(QDialog):
         import shrub_signin
         super().__init__(win)
         self.win = win
-        self.session = shrub_signin.Session()
+        self.console = shrub_signin.CONSOLE
+        self.session = shrub_signin.ConsoleSession() if self.console else shrub_signin.Session()
         self.link = ""
         self.setWindowTitle("Sign in to Claude")
         fit(self, 620, 430)
         lay = QVBoxLayout(self)
+        if self.console:
+            self._build_console(lay)
+            return
         intro = QLabel("Research with Claude needs you signed in to your Claude account (Pro, Max, Team "
                        "or Enterprise). FamilyShrub keeps this sign-in for its own Claude container only.")
         intro.setWordWrap(True)
@@ -274,6 +276,44 @@ class SigninDialog(QDialog):
         self._enable(False)
         self._work(lambda progress: (setattr(self.session, "log", progress), self.session.start())[1],
                    self._got_link)
+
+    def _build_console(self, lay):
+        """Windows: no pseudo-terminal to drive Claude through, so its sign-in opens in
+        a console window of its own and the person follows it there."""
+        intro = QLabel("Research with Claude needs you signed in to your Claude account (Pro, Max, Team "
+                       "or Enterprise). FamilyShrub keeps this sign-in for its own Claude container only.")
+        intro.setWordWrap(True)
+        lay.addWidget(intro)
+        for n, text in ((1, "A Claude window opens (the first time, it first builds the container, "
+                            "which takes a few minutes)."),
+                        (2, "In it, press <i>Enter</i> to choose your Claude account. Open the link it "
+                            "shows (select it and press <i>Ctrl+C</i> to copy it, then paste it into your "
+                            "browser), sign in and approve. The page calls it <i>Claude Code</i>."),
+                        (3, "Copy the code the page shows, paste it into the Claude window (right-click "
+                            "pastes) and press <i>Enter</i>. Then type <b>/exit</b> and press <i>Enter</i>: "
+                            "the window closes and the sign-in is saved.")):
+            l = QLabel(f"<b>{n}.</b> {text}")
+            l.setWordWrap(True)
+            lay.addWidget(l)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        self.status.setStyleSheet("color:#555")
+        lay.addWidget(self.status)
+        self.result = QLabel()
+        self.result.setWordWrap(True)
+        self.result.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        lay.addWidget(self.result, 1)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.status.setText("Opening the Claude window…")
+
+        def run(progress):
+            self.session.log = progress
+            self.session.start()
+            progress("Waiting for the Claude window to close (type /exit in it when you are signed in)…")
+            return self.session.wait()
+        self._work(run, self._finished)
 
     def _enable(self, on):
         for w in (self.open_btn, self.copy_btn, self.code, self.finish_btn, self.s2, self.s3):
